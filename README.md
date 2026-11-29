@@ -35,6 +35,24 @@ A subclass of `SimplePeerAVClient` is set as `CONFIG.WebRTC.clientClass` in the 
 - Identity-checked teardown: `close`, `error` and `stream` events from a peer that is no longer mapped for its user are ignored. Before, a stale peer's `close` destroyed the current peer.
 - An `offer` arriving at a peer that never connected destroys it and answers with a new peer. An offer on a connected peer is a renegotiation and is passed through.
 
+## Diagnostics
+
+Each client records what the patch handled. Run in the console:
+
+```js
+game.webrtc.client.rtcPatch.summary()   // counts, live RTCPeerConnections, current peers
+game.webrtc.client.rtcPatch.log         // last 500 events with timestamps
+```
+
+- `stuckDestroyed`: a peer still negotiating after 15s was torn down before redialing.
+- `restartOnOffer`: an offer arrived for a peer that never connected, so negotiation restarted.
+- `replacedDestroyed`: a mapped peer was replaced and destroyed instead of leaked.
+- `staleDisconnectIgnored`: a stale peer's `close` or `error` would have torn down the current peer.
+- `staleStreamIgnored`: a stale peer's stream was not shown.
+- `errors`: SimplePeer errors, with code and message in the log.
+
+`pcLive` should equal the number of connected peers.
+
 ## Debug tooling
 
 `av-debug/` contains the scripts used to diagnose the issue. They need Chrome started with `--remote-debugging-port=9222` and Node 22+.

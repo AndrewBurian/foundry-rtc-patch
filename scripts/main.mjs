@@ -10,6 +10,8 @@
 const MODULE_ID = "rtc-patch";
 const NEGOTIATION_TIMEOUT_MS = 15000;
 const CREATED = Symbol("createdAt");
+const PEER_N = Symbol("peerNumber");
+const userName = id => game.users?.get(id)?.name ?? id;
 
 Hooks.once("init", () => {
   const Stock = foundry.av?.clients?.SimplePeerAVClient;
@@ -32,6 +34,38 @@ function createPatchedClient(Stock) {
     /** The peer currently emitting close or error, if any. */
     #emitting = null;
 
+    #peerCount = 0;
+
+    /**
+     * Counts and recent events for each case the patch handles. Read from the console:
+     * game.webrtc.client.rtcPatch.summary()
+     */
+    rtcPatch = {
+      stats: { peersCreated: 0, connects: 0, errors: 0, stuckDestroyed: 0, restartOnOffer: 0,
+        replacedDestroyed: 0, staleDisconnectIgnored: 0, staleStreamIgnored: 0 },
+      log: [],
+      summary: () => ({ stats: this.rtcPatch.stats, pcLive: this.#countLivePCs(), peers: [...this.peers].map(([u, p]) => ({ user: userName(u),
+        peer: p[PEER_N], initiator: p.initiator, connected: p.connected, ice: p._pc?.iceConnectionState })) })
+    };
+
+    /** Every peer created whose RTCPeerConnection may still be open. */
+    #tracked = new Set();
+
+    /** Open RTCPeerConnections, including leaked ones. Healthy when equal to the connected peer count. */
+    #countLivePCs() {
+      for ( const p of this.#tracked ) {
+        if ( p.destroyed && (!p._pc || (p._pc.connectionState === "closed")) ) this.#tracked.delete(p);
+      }
+      return [...this.#tracked].filter(p => p._pc && (p._pc.connectionState !== "closed")).length;
+    }
+
+    #record(stat, userId, peer, extra={}) {
+      if ( stat ) this.rtcPatch.stats[stat]++;
+      const log = this.rtcPatch.log;
+      log.push({ t: new Date().toISOString().slice(11, 23), event: stat, user: userName(userId), peer: peer?.[PEER_N], ...extra });
+      if ( log.length > 500 ) log.shift();
+    }
+
     /** @override */
     async initializePeerStream(userId) {
       const peer = this.peers.get(userId);
@@ -39,6 +73,7 @@ function createPatchedClient(Stock) {
       else if ( peer ) {
         if ( peer.connected || peer._connecting ) return peer;
         if ( (Date.now() - (peer[CREATED] ?? 0)) < NEGOTIATION_TIMEOUT_MS ) return peer;
+        this.#record("stuckDestroyed", userId, peer, { ice: peer._pc?.iceConnectionState });
         this.peers.delete(userId);
         peer.destroy();
       }
@@ -53,6 +88,7 @@ function createPatchedClient(Stock) {
       // A new offer on a peer that never connected means the remote restarted negotiation.
       // An offer on a connected peer is a renegotiation and is passed through.
       if ( peer && (peer.destroyed || ((data?.type === "offer") && !peer.connected)) ) {
+        if ( !peer.destroyed ) this.#record("restartOnOffer", userId, peer, { signaling: peer._pc?.signalingState });
         this.peers.delete(userId);
         if ( !peer.destroyed ) peer.destroy();
       }
@@ -64,11 +100,19 @@ function createPatchedClient(Stock) {
       const prior = this.peers.get(userId);
       const peer = super.connectPeer(userId, isInitiator);
       peer[CREATED] = Date.now();
+      peer[PEER_N] = ++this.#peerCount;
+      this.#tracked.add(peer);
+      this.#record("peersCreated", userId, peer, { initiator: isInitiator, replaces: prior?.[PEER_N] });
 
       // The base class listeners can't be edited, so filter at emit
       const emit = peer.emit.bind(peer);
       peer.emit = (event, ...args) => {
-        if ( (event === "stream") && (this.peers.get(userId) !== peer) ) return false;
+        if ( (event === "stream") && (this.peers.get(userId) !== peer) ) {
+          this.#record("staleStreamIgnored", userId, peer);
+          return false;
+        }
+        if ( event === "connect" ) this.#record("connects", userId, peer);
+        if ( event === "error" ) this.#record("errors", userId, peer, { code: args[0]?.code, msg: args[0]?.message });
         if ( (event !== "close") && (event !== "error") ) return emit(event, ...args);
         const outer = this.#emitting;
         this.#emitting = peer;
@@ -76,7 +120,10 @@ function createPatchedClient(Stock) {
         finally { this.#emitting = outer; }
       };
 
-      if ( prior && (prior !== peer) && !prior.destroyed ) prior.destroy();
+      if ( prior && (prior !== peer) && !prior.destroyed ) {
+        this.#record("replacedDestroyed", userId, prior);
+        prior.destroy();
+      }
       return peer;
     }
 
@@ -84,7 +131,10 @@ function createPatchedClient(Stock) {
     async disconnectPeer(userId) {
       // Runs synchronously inside the emitting peer's close/error listener
       const source = this.#emitting;
-      if ( source && (this.peers.get(userId) !== source) ) return;
+      if ( source && (this.peers.get(userId) !== source) ) {
+        this.#record("staleDisconnectIgnored", userId, source, { mapped: this.peers.get(userId)?.[PEER_N] });
+        return;
+      }
       return super.disconnectPeer(userId);
     }
   };
