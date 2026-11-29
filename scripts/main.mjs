@@ -42,7 +42,7 @@ function createPatchedClient(Stock) {
      */
     rtcPatch = {
       stats: { peersCreated: 0, connects: 0, errors: 0, stuckDestroyed: 0, restartOnOffer: 0,
-        replacedDestroyed: 0, staleDisconnectIgnored: 0, staleStreamIgnored: 0 },
+        replacedDestroyed: 0, staleDisconnectIgnored: 0, staleStreamIgnored: 0, strayAnswerDropped: 0 },
       log: [],
       summary: () => ({ stats: this.rtcPatch.stats, pcLive: this.#countLivePCs(), peers: [...this.peers].map(([u, p]) => ({ user: userName(u),
         peer: p[PEER_N], initiator: p.initiator, connected: p.connected, ice: p._pc?.iceConnectionState })) })
@@ -92,6 +92,11 @@ function createPatchedClient(Stock) {
         this.peers.delete(userId);
         if ( !peer.destroyed ) peer.destroy();
       }
+      // An answer is only valid for our own offer. With no live peer it belongs to one already torn down.
+      if ( (data?.type === "answer") && !this.peers.has(userId) ) {
+        this.#record("strayAnswerDropped", userId);
+        return;
+      }
       return super.receiveSignal(userId, data);
     }
 
@@ -102,7 +107,21 @@ function createPatchedClient(Stock) {
       peer[CREATED] = Date.now();
       peer[PEER_N] = ++this.#peerCount;
       this.#tracked.add(peer);
-      this.#record("peersCreated", userId, peer, { initiator: isInitiator, replaces: prior?.[PEER_N] });
+
+      // Offer every media kind up front so the answerer never needs a transceiverRequest renegotiation,
+      // which Chrome can reject with "order of m-lines in answer doesn't match order in offer".
+      // Joins SimplePeer's batched first offer because negotiation is deferred to a microtask.
+      const recvOnly = [];
+      if ( isInitiator ) {
+        const have = new Set(this.localStream?.getTracks().map(t => t.kind) ?? []);
+        for ( const kind of ["audio", "video"] ) {
+          if ( have.has(kind) ) continue;
+          peer.addTransceiver(kind, { direction: "recvonly" });
+          recvOnly.push(kind);
+        }
+      }
+      this.#record("peersCreated", userId, peer, { initiator: isInitiator, replaces: prior?.[PEER_N],
+        recvOnly: recvOnly.join("+") || undefined });
 
       // The base class listeners can't be edited, so filter at emit
       const emit = peer.emit.bind(peer);
