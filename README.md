@@ -1,0 +1,51 @@
+# RTC Peer Race Fix
+
+Foundry VTT module that fixes peer churn in the built-in A/V client (`SimplePeerAVClient`).
+
+With 3+ users, the stock client's 8 second reconnect poll replaces peers that are still negotiating, and every client dials every other client. Symptoms:
+
+- Video feeds flicker on an ~8s cycle.
+- Different users see different subsets of feeds.
+- Abandoned `RTCPeerConnection`s are never closed. Over a long session video stops for everyone until a reload.
+- Console errors such as `Failed to set remote answer sdp: Called in wrong state: stable`, `wrong state: have-remote-offer`, `Failed to start SCTP transport`, and `Rejected data channel transport`.
+
+## Install
+
+Manifest URL:
+
+```
+https://github.com/AndrewBurian/foundry-rtc-patch/releases/latest/download/module.json
+```
+
+Enable the module in the world. It must be enabled for every client that should run the fix, but a pair of users is fixed if either side runs it.
+
+## Compatibility
+
+- Foundry 14.
+- Only replaces `CONFIG.WebRTC.clientClass` if it is still the stock `SimplePeerAVClient`. Other A/V modules (such as LiveKit) are left alone.
+- Does nothing if `CONFIG.WebRTC.peerNegotiationTimeoutMS` exists, which is the config key added by the proposed upstream fix.
+
+## How it works
+
+A subclass of `SimplePeerAVClient` is set as `CONFIG.WebRTC.clientClass` in the `init` hook.
+
+- Deterministic initiator: only the user with the lower id dials each pair. The other side only answers. This removes glare, including against unpatched clients.
+- Negotiation grace: the poll leaves a peer that is negotiating alone for 15s, then destroys it before redialing.
+- Replaced peers are destroyed instead of leaked.
+- Identity-checked teardown: `close`, `error` and `stream` events from a peer that is no longer mapped for its user are ignored. Before, a stale peer's `close` destroyed the current peer.
+- An `offer` arriving at a peer that never connected destroys it and answers with a new peer. An offer on a connected peer is a renegotiation and is passed through.
+
+## Debug tooling
+
+`av-debug/` contains the scripts used to diagnose the issue. They need Chrome started with `--remote-debugging-port=9222` and Node 22+.
+
+- `cdp-eval.mjs <file.js>`: evaluates a JS expression in the Foundry `/game` tab and prints the result.
+- `av-logger.js`: numbers each SimplePeer instance and logs create/replace, signals, ICE state, errors, closes and dock renders. Counts live `RTCPeerConnection`s, including leaked ones. Read with `__av.summary()` and `__av.since(seconds)`.
+- `reinject.mjs <av-logger.js>`: waits for the tab to reload and injects the logger as soon as the A/V client exists, to capture joins.
+- `av-glare-patch.js`: the same fix applied to a running client from the console. It reconnects A/V and is lost on reload.
+
+A healthy client has `__av.stats.pcLive` equal to the number of connected peers.
+
+## License
+
+MIT
