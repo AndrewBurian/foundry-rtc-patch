@@ -9,6 +9,8 @@ With 3+ users, the stock client's 8 second reconnect poll replaces peers that ar
 - Abandoned `RTCPeerConnection`s are never closed. Over a long session video stops for everyone until a reload.
 - Console errors such as `Failed to set remote answer sdp: Called in wrong state: stable`, `wrong state: have-remote-offer`, `Failed to start SCTP transport`, and `Rejected data channel transport`.
 
+Upstream report: https://github.com/foundryvtt/foundryvtt/issues/15029
+
 ## Install
 
 Manifest URL:
