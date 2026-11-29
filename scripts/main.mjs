@@ -12,6 +12,7 @@ const NEGOTIATION_TIMEOUT_MS = 15000;
 const CREATED = Symbol("createdAt");
 const PEER_N = Symbol("peerNumber");
 const userName = id => game.users?.get(id)?.name ?? id;
+const iceUfrag = sdp => sdp?.match(/^a=ice-ufrag:(\S+)/m)?.[1];
 
 Hooks.once("init", () => {
   const Stock = foundry.av?.clients?.SimplePeerAVClient;
@@ -42,7 +43,8 @@ function createPatchedClient(Stock) {
      */
     rtcPatch = {
       stats: { peersCreated: 0, connects: 0, errors: 0, stuckDestroyed: 0, restartOnOffer: 0,
-        replacedDestroyed: 0, staleDisconnectIgnored: 0, staleStreamIgnored: 0, strayAnswerDropped: 0 },
+        replacedDestroyed: 0, staleDisconnectIgnored: 0, staleStreamIgnored: 0, strayAnswerDropped: 0,
+        unexpectedAnswerDropped: 0 },
       log: [],
       summary: () => ({ stats: this.rtcPatch.stats, pcLive: this.#countLivePCs(), peers: [...this.peers].map(([u, p]) => ({ user: userName(u),
         peer: p[PEER_N], initiator: p.initiator, connected: p.connected, ice: p._pc?.iceConnectionState })) })
@@ -59,10 +61,11 @@ function createPatchedClient(Stock) {
       return [...this.#tracked].filter(p => p._pc && (p._pc.connectionState !== "closed")).length;
     }
 
-    #record(stat, userId, peer, extra={}) {
-      if ( stat ) this.rtcPatch.stats[stat]++;
+    /** Log an event. Events named in rtcPatch.stats are also counted. */
+    #record(event, userId, peer, extra={}) {
+      if ( event in this.rtcPatch.stats ) this.rtcPatch.stats[event]++;
       const log = this.rtcPatch.log;
-      log.push({ t: new Date().toISOString().slice(11, 23), event: stat, user: userName(userId), peer: peer?.[PEER_N], ...extra });
+      log.push({ t: new Date().toISOString().slice(11, 23), event, user: userName(userId), peer: peer?.[PEER_N], ...extra });
       if ( log.length > 500 ) log.shift();
     }
 
@@ -85,6 +88,19 @@ function createPatchedClient(Stock) {
     /** @override */
     receiveSignal(userId, data) {
       const peer = this.peers.get(userId);
+      if ( data?.sdp ) this.#record("sdpIn", userId, peer, { type: data.type, ufrag: iceUfrag(data.sdp),
+        signaling: peer?._pc?.signalingState });
+
+      // An answer is only valid while our offer is pending. SimplePeer destroys the peer on any other answer,
+      // even a connected one, so drop it.
+      const pc = peer?._pc;
+      if ( (data?.type === "answer") && pc && !peer.destroyed && (pc.signalingState !== "have-local-offer") ) {
+        const remote = pc.remoteDescription?.sdp;
+        this.#record("unexpectedAnswerDropped", userId, peer, { signaling: pc.signalingState,
+          duplicate: remote === data.sdp, ufrag: iceUfrag(data.sdp), remoteUfrag: iceUfrag(remote) });
+        return;
+      }
+
       // A new offer on a peer that never connected means the remote restarted negotiation.
       // An offer on a connected peer is a renegotiation and is passed through.
       if ( peer && (peer.destroyed || ((data?.type === "offer") && !peer.connected)) ) {
@@ -131,6 +147,8 @@ function createPatchedClient(Stock) {
           return false;
         }
         if ( event === "connect" ) this.#record("connects", userId, peer);
+        if ( (event === "signal") && args[0]?.sdp ) this.#record("sdpOut", userId, peer, { type: args[0].type,
+          ufrag: iceUfrag(args[0].sdp) });
         if ( event === "error" ) this.#record("errors", userId, peer, { code: args[0]?.code, msg: args[0]?.message });
         if ( (event !== "close") && (event !== "error") ) return emit(event, ...args);
         const outer = this.#emitting;
