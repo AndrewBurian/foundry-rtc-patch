@@ -69,6 +69,14 @@ game.webrtc.client.rtcPatch.log         // last 500 events with timestamps
 
 `pcLive` should equal the number of connected peers.
 
+### Report macro
+
+`macros/rtc-patch-report.js` is a script macro that players can run during a game to send their diagnostics to the GM. Create it as a script macro with default ownership Observer. It whispers a one-line summary to the GM and stores the full report (versions, browser, active users, summary and event log) in the chat message flag `rtc-patch.report`. Read reports on the GM client with:
+
+```js
+game.messages.contents.map(m => m.flags?.["rtc-patch"]?.report ?? m.flags?.world?.rtcPatchReport).filter(Boolean)
+```
+
 ## Debug tooling
 
 `av-debug/` contains the scripts used to diagnose the issue. They need Chrome started with `--remote-debugging-port=9222` and Node 22+.
