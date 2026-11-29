@@ -39,6 +39,11 @@ A subclass of `SimplePeerAVClient` is set as `CONFIG.WebRTC.clientClass` in the 
 - An `answer` arriving while the peer has no offer pending is dropped. SimplePeer destroys the peer on it, even a connected one.
 - The dialer adds a `recvonly` transceiver for each media kind its own stream lacks, such as audio for a camera-only user. Without it, SimplePeer renegotiates after connecting to request the missing transceiver. Chrome can reject that renegotiation with `The order of m-lines in answer doesn't match order in offer`, and Foundry then destroys the working link.
 
+## Known issues
+
+- Duplicate signals: shortly after a client loads, it can receive the same answer from a peer twice, 0.1-2.3s apart, although the sender emitted it once. The server relays `av` messages to every socket of the recipient user (`handleCustomSocket` in `dist/server/sockets.mjs`), so a client may briefly have two sockets registered. The root cause is not confirmed. The module drops repeated offers and answers. Without that, the link fails and redials on the next poll (up to 8s), which shows as one flicker and does not leak connections. The duplicate dropping has not yet been tested live.
+- Dock re-renders: Foundry re-renders every camera view on any peer event, so all feeds flicker once when a user joins or reconnects. The module does not change this.
+
 ## Diagnostics
 
 Each client records what the patch handled. Run in the console:
