@@ -92,8 +92,9 @@ function createPatchedClient(Stock) {
       if ( data?.sdp ) this.#record("sdpIn", userId, peer, { type: data.type, ufrag: iceUfrag(data.sdp),
         signaling: peer?._pc?.signalingState });
 
-      // The server relays a signal to every socket of the recipient, and the same signal can arrive twice.
-      // Applying a repeat breaks the peer: a second answer destroys it, and a second offer restarts it.
+      // During startup Game buffers socket events and replays them once ready, while the av listener is already
+      // active, so the same signal can be handled twice. Applying a repeat breaks the peer: a second answer
+      // destroys it, and a second offer restarts it.
       const live = peer && !peer.destroyed;
       if ( data?.sdp && live && (peer[LAST_SDP_IN] === data.sdp) ) {
         this.#record("duplicateSignalDropped", userId, peer, { type: data.type });
@@ -140,8 +141,8 @@ function createPatchedClient(Stock) {
       peer[PEER_N] = ++this.#peerCount;
       this.#tracked.add(peer);
 
-      // Offer every media kind up front so the answerer never needs a transceiverRequest renegotiation,
-      // which Chrome can reject with "order of m-lines in answer doesn't match order in offer".
+      // Offer every media kind up front so the answerer never needs a transceiverRequest renegotiation.
+      // A duplicated first answer applied to that renegotiation fails with an m-line order mismatch.
       // Joins SimplePeer's batched first offer because negotiation is deferred to a microtask.
       const recvOnly = [];
       if ( isInitiator ) {

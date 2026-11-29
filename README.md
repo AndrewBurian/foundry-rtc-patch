@@ -34,14 +34,14 @@ A subclass of `SimplePeerAVClient` is set as `CONFIG.WebRTC.clientClass` in the 
 - Replaced peers are destroyed instead of leaked.
 - Identity-checked teardown: `close`, `error` and `stream` events from a peer that is no longer mapped for its user are ignored. Before, a stale peer's `close` destroyed the current peer.
 - An `offer` from a new remote connection (different ICE ufrag) arriving at a peer that never connected destroys it and answers with a new peer. Other offers are renegotiations and are passed through.
-- A repeated offer or answer for the same peer is dropped. The server relays signals to every socket of the recipient, and clients have been seen receiving the same answer twice, 0.1-2.3s apart, shortly after page load.
+- A repeated offer or answer for the same peer is dropped. A client that has just loaded handles some `av` messages twice (see Known issues).
 - An `answer` arriving with no live peer is dropped. Stock Foundry creates a new answering peer for it, which fails with `Called in wrong state: stable`.
 - An `answer` arriving while the peer has no offer pending is dropped. SimplePeer destroys the peer on it, even a connected one.
-- The dialer adds a `recvonly` transceiver for each media kind its own stream lacks, such as audio for a camera-only user. Without it, SimplePeer renegotiates after connecting to request the missing transceiver. Chrome can reject that renegotiation with `The order of m-lines in answer doesn't match order in offer`, and Foundry then destroys the working link.
+- The dialer adds a `recvonly` transceiver for each media kind its own stream lacks, such as audio for a camera-only user. Without it, SimplePeer renegotiates after connecting to request the missing transceiver. A duplicated answer to the first offer that arrives during that renegotiation is applied to the wrong offer and fails with `The order of m-lines in answer doesn't match order in offer`, and Foundry then destroys the working link.
 
 ## Known issues
 
-- Duplicate signals: shortly after a client loads, it can receive the same answer from a peer twice, 0.1-2.3s apart, although the sender emitted it once. The server relays `av` messages to every socket of the recipient user (`handleCustomSocket` in `dist/server/sockets.mjs`), so a client may briefly have two sockets registered. The root cause is not confirmed. The module drops repeated offers and answers. Without that, the link fails and redials on the next poll (up to 8s), which shows as one flicker and does not leak connections. The duplicate dropping has not yet been tested live.
+- Duplicate signals at startup: `Game` buffers all socket events from page load until `activateSocketListeners()` runs after the canvas is ready, then replays them (`client/game.mjs:506`, `:1970`, `:2004`). `initializeRTC()` runs earlier (`:746`), so the A/V client's `av` listener is already registered during buffering. An `av` message arriving in that window is handled live and again on replay, 0.1-2.3s later. The module drops repeated offers and answers. Without that, the link fails and redials on the next poll (up to 8s), which shows as one flicker and does not leak connections.
 - Dock re-renders: Foundry re-renders every camera view on any peer event, so all feeds flicker once when a user joins or reconnects. The module does not change this.
 
 ## Diagnostics
