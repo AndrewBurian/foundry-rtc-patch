@@ -11,6 +11,7 @@ const MODULE_ID = "rtc-patch";
 const NEGOTIATION_TIMEOUT_MS = 15000;
 const CREATED = Symbol("createdAt");
 const PEER_N = Symbol("peerNumber");
+const LAST_SDP_IN = Symbol("lastSdpIn");
 const userName = id => game.users?.get(id)?.name ?? id;
 const iceUfrag = sdp => sdp?.match(/^a=ice-ufrag:(\S+)/m)?.[1];
 
@@ -44,7 +45,7 @@ function createPatchedClient(Stock) {
     rtcPatch = {
       stats: { peersCreated: 0, connects: 0, errors: 0, stuckDestroyed: 0, restartOnOffer: 0,
         replacedDestroyed: 0, staleDisconnectIgnored: 0, staleStreamIgnored: 0, strayAnswerDropped: 0,
-        unexpectedAnswerDropped: 0 },
+        unexpectedAnswerDropped: 0, duplicateSignalDropped: 0 },
       log: [],
       summary: () => ({ stats: this.rtcPatch.stats, pcLive: this.#countLivePCs(), peers: [...this.peers].map(([u, p]) => ({ user: userName(u),
         peer: p[PEER_N], initiator: p.initiator, connected: p.connected, ice: p._pc?.iceConnectionState })) })
@@ -91,20 +92,30 @@ function createPatchedClient(Stock) {
       if ( data?.sdp ) this.#record("sdpIn", userId, peer, { type: data.type, ufrag: iceUfrag(data.sdp),
         signaling: peer?._pc?.signalingState });
 
-      // An answer is only valid while our offer is pending. SimplePeer destroys the peer on any other answer,
-      // even a connected one, so drop it.
-      const pc = peer?._pc;
-      if ( (data?.type === "answer") && pc && !peer.destroyed && (pc.signalingState !== "have-local-offer") ) {
-        const remote = pc.remoteDescription?.sdp;
-        this.#record("unexpectedAnswerDropped", userId, peer, { signaling: pc.signalingState,
-          duplicate: remote === data.sdp, ufrag: iceUfrag(data.sdp), remoteUfrag: iceUfrag(remote) });
+      // The server relays a signal to every socket of the recipient, and the same signal can arrive twice.
+      // Applying a repeat breaks the peer: a second answer destroys it, and a second offer restarts it.
+      const live = peer && !peer.destroyed;
+      if ( data?.sdp && live && (peer[LAST_SDP_IN] === data.sdp) ) {
+        this.#record("duplicateSignalDropped", userId, peer, { type: data.type });
         return;
       }
 
-      // A new offer on a peer that never connected means the remote restarted negotiation.
-      // An offer on a connected peer is a renegotiation and is passed through.
-      if ( peer && (peer.destroyed || ((data?.type === "offer") && !peer.connected)) ) {
-        if ( !peer.destroyed ) this.#record("restartOnOffer", userId, peer, { signaling: peer._pc?.signalingState });
+      // An answer is only valid while our offer is pending. SimplePeer destroys the peer on any other answer,
+      // even a connected one, so drop it.
+      const pc = peer?._pc;
+      const remoteUfrag = iceUfrag(pc?.remoteDescription?.sdp);
+      if ( (data?.type === "answer") && pc && live && (pc.signalingState !== "have-local-offer") ) {
+        this.#record("unexpectedAnswerDropped", userId, peer, { signaling: pc.signalingState,
+          ufrag: iceUfrag(data.sdp), remoteUfrag });
+        return;
+      }
+
+      // A new offer from a different remote connection, on a peer that never connected, means the remote
+      // restarted negotiation. An offer from the same remote connection is a renegotiation and is passed through.
+      const restart = (data?.type === "offer") && live && !peer.connected
+        && (!remoteUfrag || (iceUfrag(data.sdp) !== remoteUfrag));
+      if ( peer && (peer.destroyed || restart) ) {
+        if ( restart ) this.#record("restartOnOffer", userId, peer, { signaling: pc?.signalingState });
         this.peers.delete(userId);
         if ( !peer.destroyed ) peer.destroy();
       }
@@ -113,7 +124,12 @@ function createPatchedClient(Stock) {
         this.#record("strayAnswerDropped", userId);
         return;
       }
-      return super.receiveSignal(userId, data);
+      const result = super.receiveSignal(userId, data);
+      if ( data?.sdp ) {
+        const current = this.peers.get(userId);
+        if ( current ) current[LAST_SDP_IN] = data.sdp;
+      }
+      return result;
     }
 
     /** @override */

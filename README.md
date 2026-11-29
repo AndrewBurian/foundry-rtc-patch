@@ -33,7 +33,8 @@ A subclass of `SimplePeerAVClient` is set as `CONFIG.WebRTC.clientClass` in the 
 - Negotiation grace: the poll leaves a peer that is negotiating alone for 15s, then destroys it before redialing.
 - Replaced peers are destroyed instead of leaked.
 - Identity-checked teardown: `close`, `error` and `stream` events from a peer that is no longer mapped for its user are ignored. Before, a stale peer's `close` destroyed the current peer.
-- An `offer` arriving at a peer that never connected destroys it and answers with a new peer. An offer on a connected peer is a renegotiation and is passed through.
+- An `offer` from a new remote connection (different ICE ufrag) arriving at a peer that never connected destroys it and answers with a new peer. Other offers are renegotiations and are passed through.
+- A repeated offer or answer for the same peer is dropped. The server relays signals to every socket of the recipient, and clients have been seen receiving the same answer twice, 0.1-2.3s apart, shortly after page load.
 - An `answer` arriving with no live peer is dropped. Stock Foundry creates a new answering peer for it, which fails with `Called in wrong state: stable`.
 - An `answer` arriving while the peer has no offer pending is dropped. SimplePeer destroys the peer on it, even a connected one.
 - The dialer adds a `recvonly` transceiver for each media kind its own stream lacks, such as audio for a camera-only user. Without it, SimplePeer renegotiates after connecting to request the missing transceiver. Chrome can reject that renegotiation with `The order of m-lines in answer doesn't match order in offer`, and Foundry then destroys the working link.
@@ -53,7 +54,8 @@ game.webrtc.client.rtcPatch.log         // last 500 events with timestamps
 - `staleDisconnectIgnored`: a stale peer's `close` or `error` would have torn down the current peer.
 - `staleStreamIgnored`: a stale peer's stream was not shown.
 - `strayAnswerDropped`: an answer arrived for a peer already torn down.
-- `unexpectedAnswerDropped`: an answer arrived while the peer had no offer pending. The log entry shows whether it duplicates the applied answer and both ICE ufrags.
+- `duplicateSignalDropped`: the same offer or answer arrived twice for a peer.
+- `unexpectedAnswerDropped`: a different answer arrived while the peer had no offer pending. The log entry shows both ICE ufrags.
 - `sdpIn` / `sdpOut` log entries record each offer and answer with its ICE ufrag.
 - `peersCreated` log entries show `recvOnly` when transceivers were added to the offer.
 - `errors`: SimplePeer errors, with code and message in the log.
